@@ -39,7 +39,9 @@ cp "$ROOT/scripts/tinyasr/Cargo.lock" "$SRC/Cargo.lock"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$NDK_BIN/llvm-ar"
 
-cargo build --release --locked --target aarch64-linux-android --features c-api \
+# Repo root has rust-toolchain.toml (pins another version for P2P); bypass it explicitly.
+rustup target add aarch64-linux-android --toolchain 1.101.0
+cargo +1.101.0 build --release --locked --target aarch64-linux-android --features c-api \
   --manifest-path "$SRC/Cargo.toml" --target-dir "$WORK/target"
 
 STATIC_LIB="$WORK/target/aarch64-linux-android/release/libtinyasr.a"
