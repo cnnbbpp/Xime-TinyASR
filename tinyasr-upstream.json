@@ -6,5 +6,6 @@
   "version_code_offset": 100000,
   "min_version_code_floor": 20261229,
   "application_id": "com.kingzcheung.xime.tinyasr",
-  "expected_cert_sha256": "41602c3bd76fe29e2b773e20e0af10bd3d599e5cd749c5f168497fdff5e9c854"
+  "expected_cert_sha256": "41602c3bd76fe29e2b773e20e0af10bd3d599e5cd749c5f168497fdff5e9c854",
+  "upstream_commit": "1efde03d13250d774127904ab479919e017d26db"
 }
