@@ -680,7 +680,7 @@ private fun EnableImeStep(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "com.kingzcheung.xime",
+                    text = LocalContext.current.packageName,
                     style = MaterialTheme.typography.bodySmall,
                     color = settingsSecondaryColor()
                 )

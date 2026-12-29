@@ -6,6 +6,8 @@ import com.kingzcheung.xime.model.ModelManager
 import com.kingzcheung.xime.model.ModelStorage
 import com.kingzcheung.xime.speech.models.AsrModelProfile
 import com.kingzcheung.xime.speech.models.AsrModelRegistry
+import com.kingzcheung.xime.speech.models.TINYASR_ENGINE
+import com.kingzcheung.xime.speech.models.TINYASR_ZH_MODEL_ID
 import java.io.File
 
 /**
@@ -49,7 +51,11 @@ class AsrModelManager(private val context: Context) {
             description: String = this.description,
             size: String = this.size,
             downloadUrl: String = this.downloadUrl,
-            files: List<String> = listOf(encoderFile, encoderMetaFile, decoderFile, joinerFile, tokensFile)
+            files: List<String> = if (engine == TINYASR_ENGINE) {
+                listOf(encoderFile, decoderFile)
+            } else {
+                listOf(encoderFile, encoderMetaFile, decoderFile, joinerFile, tokensFile)
+            }
         ): AsrModelInfo = AsrModelInfo(
             id = id,
             name = name,
@@ -61,7 +67,8 @@ class AsrModelManager(private val context: Context) {
             files = files,
             encoderFile = encoderFile,
             decoderFile = decoderFile,
-            joinerFile = joinerFile
+            joinerFile = joinerFile,
+            engine = engine
         )
 
         /** 注册表定义顺序（内置模型优先）；索引新增、注册表未知的模型排在最后。 */
@@ -96,7 +103,8 @@ class AsrModelManager(private val context: Context) {
         val encoderFile: String = "",
         val decoderFile: String = "",
         val joinerFile: String = "",
-        val needsAutoPunctuation: Boolean = true
+        val needsAutoPunctuation: Boolean = true,
+        val engine: String = "zipformer"
     )
 
     /**
@@ -134,10 +142,18 @@ class AsrModelManager(private val context: Context) {
      */
     fun isModelInstalled(modelId: String): Boolean {
         ModelStorage.migrateLegacyForModel(context, modelId)
+        if (modelId == TINYASR_ZH_MODEL_ID) {
+            TinyAsrModelProvisioner.ensureInstalled(context)
+        }
         val dir = ModelStorage.getModelDir(context, modelId)
         if (!dir.isDirectory) return false
         val info = getModelInfo(modelId)
-        return listOf(info.encoderFile, "${info.encoderFile}.meta", info.decoderFile, info.joinerFile, TOKENS_FILE)
+        val files = if (info.engine == TINYASR_ENGINE) {
+            listOf(info.encoderFile, info.decoderFile)
+        } else {
+            listOf(info.encoderFile, "${info.encoderFile}.meta", info.decoderFile, info.joinerFile, TOKENS_FILE)
+        }
+        return files
             .all { name -> findFile(dir, name)?.let { it.exists() && it.length() > 0 } == true }
     }
 

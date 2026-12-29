@@ -57,11 +57,29 @@ class AsrModelRegistryTest {
         AsrModelRegistry.profiles.forEach { profile ->
             assertTrue(profile.encoderFile.isNotBlank())
             assertTrue(profile.decoderFile.isNotBlank())
-            assertTrue(profile.joinerFile.isNotBlank())
-            assertTrue(profile.tokensFile.isNotBlank())
-            assertTrue(profile.encoderMetaFile.endsWith(".meta"))
-            assertTrue(profile.downloadUrl.isNotBlank())
+            if (profile.engine == TINYASR_ENGINE) {
+                // TinyASR 模型内置在 APK 中，不使用 tokens/meta 和下载地址
+                assertEquals("", profile.joinerFile)
+                assertEquals("", profile.tokensFile)
+                assertEquals("", profile.downloadUrl)
+            } else {
+                assertTrue(profile.joinerFile.isNotBlank())
+                assertTrue(profile.tokensFile.isNotBlank())
+                assertTrue(profile.encoderMetaFile.endsWith(".meta"))
+                assertTrue(profile.downloadUrl.isNotBlank())
+            }
         }
+    }
+
+    @Test
+    fun `tinyasr profile describes bundled chinese model`() {
+        val profile = AsrModelRegistry.findById(TINYASR_ZH_MODEL_ID)
+        assertNotNull(profile)
+        assertEquals(TINYASR_ENGINE, profile!!.engine)
+        assertEquals("zh.tzf", profile.encoderFile)
+        assertEquals("silero_vad.onnx", profile.decoderFile)
+        assertEquals("", profile.joinerFile)
+        assertEquals("zh", profile.language)
     }
 
     @Test

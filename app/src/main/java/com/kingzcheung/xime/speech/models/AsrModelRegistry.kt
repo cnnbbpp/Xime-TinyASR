@@ -13,6 +13,7 @@ object AsrModelRegistry {
     val profiles: List<AsrModelProfile> = listOf(
         ZipformerZhInt8Profile,
         XAsr480msZhEnPunctInt8Profile,
+        TinyAsrZhProfile,
     )
 
     val default: AsrModelProfile = profiles.first()

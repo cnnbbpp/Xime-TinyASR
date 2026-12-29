@@ -91,6 +91,14 @@ class XimeApplication : Application(), ImageLoaderFactory {
         applicationScope.launch {
             runCatching { KeysConfigHelper.ensureConfigLoaded(this@XimeApplication) }
         }
+        // 首次启动把内置的 TinyASR 中文模型复制到标准模型目录（只主进程做，避免多进程并发写）
+        if (getProcessName() == packageName) {
+            applicationScope.launch {
+                runCatching {
+                    com.kingzcheung.xime.speech.TinyAsrModelProvisioner.ensureInstalled(this@XimeApplication)
+                }
+            }
+        }
         // 安装元数据（方案包/方案/模型版本）预热：首次访问不在引擎初始化线程上同步读库
         Thread {
             runCatching { InstalledItemStore.warmUp(this) }

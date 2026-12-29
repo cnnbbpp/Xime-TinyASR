@@ -1,0 +1,296 @@
+name: TinyASR Upstream Sync & Build
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Even if already on latest upstream tag, rebuild APK'
+        type: boolean
+        default: false
+      upstream_tag:
+        description: 'Optional explicit upstream tag (e.g. v3.8.0); empty = latest stable tag'
+        required: false
+        default: ''
+      revision:
+        description: 'Build revision offset added to versionCode (use 1 for a same-upstream re-release)'
+        type: number
+        default: 0
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: tinyasr-upstream-build
+  cancel-in-progress: false
+
+env:
+  TINYASR_BRANCH: tinyasr
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      conflict: ${{ steps.sync.outputs.conflict }}
+      upstream_tag: ${{ steps.sync.outputs.upstream_tag }}
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+      version_name: ${{ steps.sync.outputs.version_name }}
+      version_code: ${{ steps.sync.outputs.version_code }}
+      target_sha: ${{ steps.sync.outputs.target_sha }}
+    steps:
+      - name: Checkout TinyASR branch
+        uses: actions/checkout@v7
+        with:
+          ref: tinyasr
+          submodules: false
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config commit.gpgsign false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Merge latest upstream stable tag
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.upstream_tag || '' }}
+          REVISION: ${{ github.event_name == 'workflow_dispatch' && inputs.revision || 0 }}
+        run: python3 scripts/sync-tinyasr-upstream.py
+
+      - name: Create or comment merge-conflict issue
+        if: steps.sync.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXISTING=$(gh issue list --state open --limit 100 --json number,title --jq 'map(select(.title|contains("TinyASR 自动合并上游失败"))) | .[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file build/merge-conflict-summary.md
+          else
+            gh issue create --title "TinyASR 自动合并上游失败（需人工解冲突）" --body-file build/merge-conflict-summary.md
+          fi
+
+      - name: Fail cleanly on conflict (no push, no release)
+        if: steps.sync.outputs.conflict == 'true'
+        run: exit 1
+
+      - name: Push merged commit to staging branch for build job
+        if: steps.sync.outputs.changed == 'true'
+        run: git push --force origin HEAD:refs/heads/tinyasr-next
+
+  release:
+    needs: sync
+    if: ${{ needs.sync.result == 'success' && needs.sync.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout staging merge commit
+        uses: actions/checkout@v7
+        with:
+          ref: tinyasr-next
+          submodules: false
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Fetch submodules over HTTPS
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+          cache-dependency-path: |
+            gradle/libs.versions.toml
+            **/*.gradle*
+            **/gradle-wrapper.properties
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install NDK and SDK platform
+        run: |
+          sdkmanager "ndk;29.0.14206865" "platforms;android-37.2"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Install build tools
+        run: |
+          if ! command -v cmake >/dev/null || ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y cmake ninja-build
+          fi
+          cmake --version | head -1
+          ninja --version
+
+      - name: Verify MNN submodule
+        run: test -f app/src/main/jni/MNN/CMakeLists.txt
+
+      - name: Cache CMake build
+        uses: actions/cache@v6
+        with:
+          path: |
+            app/.cxx
+            app/src/main/jni/boost
+            app/src/main/jni/boost-*.tar.xz
+          key: cmake-tinyasr-arm64-${{ runner.os }}-${{ hashFiles('app/src/main/jni/CMakeLists.txt') }}
+          restore-keys: |
+            cmake-tinyasr-arm64-${{ runner.os }}-
+
+      - name: Set up Rust toolchain with Android target
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/tinyasr/target
+          key: cargo-tinyasr-${{ runner.os }}-${{ hashFiles('scripts/tinyasr/Cargo.lock') }}
+          restore-keys: |
+            cargo-tinyasr-${{ runner.os }}-
+
+      - name: Validate signing secrets and write keystore.properties
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY }}
+          STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          b64 = ''.join(os.environ['SIGNING_KEY_B64'].split())
+          if len(base64.b64decode(b64, validate=True)) < 512:
+              raise SystemExit('SIGNING_KEY is empty or invalid base64 keystore')
+          lines = [
+              'keyBase64=' + b64,
+              'storePassword=' + os.environ['STORE_PASSWORD'],
+              'keyAlias=' + os.environ['KEY_ALIAS'],
+              'keyPassword=' + os.environ['KEY_PASSWORD'],
+          ]
+          p = Path('app/keystore.properties')
+          p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          p.chmod(0o600)
+          print('keystore.properties prepared (secret values not logged)')
+          PY
+
+      - name: Fetch and verify TinyASR models
+        run: python3 scripts/fetch-tinyasr-models.py
+
+      - name: Build TinyASR Rust staticlib and JNI bridge
+        run: bash scripts/build-tinyasr-native-ci.sh
+
+      - name: Build P2P native lib (arm64)
+        run: ABI=arm64-v8a bash scripts/build-p2p-android.sh
+
+      - name: Apply TinyASR packaging overrides
+        run: python3 scripts/apply-tinyasr-packaging.py --mode ci
+
+      - name: Grant gradlew executable bit
+        run: chmod +x gradlew
+
+      - name: Build plugins for unit tests
+        run: |
+          cd tools/xime-plugin
+          cargo run --quiet -- build --all --plugins-dir ../../plugins --out ../../build/plugin-js
+          cargo run --quiet -- build test-fixture --out ../../build/plugin-js
+
+      - name: Run ASR and voice unit tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon \
+            --tests 'com.kingzcheung.xime.speech.*' \
+            --tests 'com.kingzcheung.xime.service.*Asr*' \
+            --tests 'com.kingzcheung.xime.service.LocalAsr*' \
+            --tests 'com.kingzcheung.xime.service.VoiceRecognitionHandler*'
+
+      - name: Assemble signed Release APK (full CMake native build)
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon \
+            -PversionCode="${{ needs.sync.outputs.version_code }}" \
+            -PversionName="${{ needs.sync.outputs.version_name }}"
+
+      - name: Verify APK and stage release files
+        run: python3 scripts/verify-tinyasr-apk.py --version-name "${{ needs.sync.outputs.version_name }}" --dest-dir dist
+
+      - name: Build GPL corresponding-source archive (with submodules)
+        run: python3 scripts/make-tinyasr-source-archive.py --output dist/Xime-TinyASR-source.tar.gz
+
+      - name: Write release notes
+        env:
+          UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
+          VERSION_NAME: ${{ needs.sync.outputs.version_name }}
+          VERSION_CODE: ${{ needs.sync.outputs.version_code }}
+          TARGET_SHA: ${{ needs.sync.outputs.target_sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          meta = json.loads(Path('tinyasr-upstream.json').read_text(encoding='utf-8'))
+          sha_line = Path('dist/SHA256SUMS.txt').read_text(encoding='utf-8').strip()
+          ver = os.environ['VERSION_NAME']
+          up = os.environ['UPSTREAM_TAG']
+          notes = f"""## 曦码 TinyASR 并存版 {ver}
+
+          - 包名：`com.kingzcheung.xime.tinyasr`（与官方版并存；安装到系统里显示为「曦码 TinyASR」）
+          - 对应上游曦码 tag：`{up}`（上游仓库 `ximeiorg/Xime`）
+          - 合并提交：`{os.environ['TARGET_SHA']}`
+          - versionCode：`{os.environ['VERSION_CODE']}`（固定证书签名，可直接覆盖安装本并存版旧版）
+          - 仅 `arm64-v8a`（minSdk 28）
+
+          ### 使用提示
+          1. 首次使用在系统输入法管理启用「曦码输入法 TinyASR」。
+          2. 「曦码 TinyASR → 设置 → 语音转文本」开启总开关与「本地识别」，模型卡片选择「TinyASR 中文（内置）」。
+          3. 默认关闭「保持引擎常驻」以维持低内存（会话结束立即释放模型权重）。
+
+          ### SHA-256
+          ```
+          {sha_line}
+          ```
+
+          ### 许可证与源码
+          曦码与 TinyASR（含模型）均为 GPL-3.0 兼容许可（TinyASR 为 GPL-3.0-or-later，Silero VAD 为 MIT）。
+          本包为非官方修改版，完整对应源码（含子模块与 TinyASR 固定版本构建脚本）见本 Release 的 `Xime-TinyASR-source.tar.gz` 与 GitHub 自动源码包，及仓库分支 `tinyasr`。
+          TinyASR 源码 commit：`{meta['tinyasr_commit']}`。
+          """
+          Path('dist/release-notes.md').write_text(notes, encoding='utf-8')
+          PY
+
+      - name: Promote staging commit to stable branch
+        run: |
+          git push origin HEAD:refs/heads/tinyasr
+          git push origin --delete tinyasr-next || true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.sync.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.sync.outputs.version_name }}
+          TARGET_SHA: ${{ needs.sync.outputs.target_sha }}
+        run: |
+          FILES=(dist/Xime-TinyASR-*-arm64-v8a.apk dist/SHA256SUMS.txt dist/Xime-TinyASR-source.tar.gz)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${FILES[@]}"
+            gh release edit "$TAG" --title "曦码 TinyASR ${VERSION_NAME}（并存版）" --notes-file dist/release-notes.md --draft=false
+          else
+            gh release create "$TAG" "${FILES[@]}" --target "$TARGET_SHA" --title "曦码 TinyASR ${VERSION_NAME}（并存版）" --notes-file dist/release-notes.md
+          fi

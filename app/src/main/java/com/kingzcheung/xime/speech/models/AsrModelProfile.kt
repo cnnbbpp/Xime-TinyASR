@@ -24,6 +24,8 @@ data class AsrModelProfile(
     val decoderFile: String,
     val joinerFile: String,
     val tokensFile: String = "tokens.txt",
+    /** 推理引擎：zipformer（内置 libasr_jni）或 tinyasr（libtinyasr_jni）。 */
+    val engine: String = "zipformer",
 ) {
     /** MNN 无法从模型里读出 ONNX 元数据，转换时导出的 sidecar（与 encoder 同名 + .meta）。 */
     val encoderMetaFile: String get() = "$encoderFile.meta"

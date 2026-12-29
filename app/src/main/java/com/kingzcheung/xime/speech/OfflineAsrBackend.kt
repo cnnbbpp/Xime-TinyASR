@@ -6,6 +6,9 @@ import com.kingzcheung.xime.i18n.tr
 
 import android.content.Context
 import com.kingzcheung.xime.service.AsrInferenceClient
+import com.kingzcheung.xime.settings.SettingsPreferences
+import com.kingzcheung.xime.speech.correction.AsrTextCorrectionPipeline
+import com.kingzcheung.xime.speech.models.TINYASR_ENGINE
 import com.kingzcheung.xime.util.FileLogger
 import kotlinx.coroutines.runBlocking
 
@@ -27,6 +30,7 @@ class OfflineAsrBackend(private val context: Context) : AsrBackend {
 
     private val client = AsrInferenceClient(context)
     private var initialized = false
+    private var lastEngineType: String = "zipformer"
 
     private var resultCallback: ((String) -> Unit)? = null
     private var partialResultCallback: ((String) -> Unit)? = null
@@ -68,12 +72,16 @@ class OfflineAsrBackend(private val context: Context) : AsrBackend {
             }
             initialized = true
             syncKeepAlive()
-            // 预热模型：绑定后立即创建模型句柄并驻留，避免首次语音时
-            // 1s 模型加载导致开头音频（如"你觉得"）在录音缓冲中被丢弃
+            // TinyASR 模型冷加载实测约 0.4-0.6s，远小于录音环形缓冲（2s），
+            // 未开启"引擎常驻"时不提前加载权重，避免闲置占用约 75MB 内存。
+            val keepAlive = SettingsPreferences.isSttKeepEngineAlive(context)
+            val modelManager = AsrModelManager(context)
+            lastEngineType = modelManager.getSelectedModelInfo()?.engine ?: "zipformer"
             try {
-                val modelManager = AsrModelManager(context)
                 val modelDir = modelManager.getSelectedModelDir()?.absolutePath
-                if (modelManager.isModelReady() && modelDir != null) {
+                if ((lastEngineType != TINYASR_ENGINE || keepAlive) &&
+                    modelManager.isModelReady() && modelDir != null
+                ) {
                     runBlocking { client.startAsr(modelDir, asrCallback) }
                     runBlocking { client.stopAsr() }
                 }
@@ -100,6 +108,8 @@ class OfflineAsrBackend(private val context: Context) : AsrBackend {
             // 每次会话开始都重新 startAsr：服务端会 nativeReset 并重设回调，
             // 否则 preload 预热时 stop() 清空的 callback 会导致 partial 结果丢失
             syncKeepAlive()
+            val selected = modelManager.getSelectedModelInfo() ?: return false
+            lastEngineType = selected.engine
             val modelDir = modelManager.getSelectedModelDir()?.absolutePath ?: return false
             runBlocking { client.startAsr(modelDir, asrCallback) }
         } catch (e: InterruptedException) {
@@ -123,7 +133,18 @@ class OfflineAsrBackend(private val context: Context) : AsrBackend {
     override fun stop() {
         if (!initialized) return
         val text = try {
-            runBlocking { client.stopAsr() }
+            runBlocking {
+                val raw = client.stopAsr()
+                if (raw.isEmpty()) raw
+                else {
+                    val info = AsrModelManager(context).getSelectedModelInfo()
+                    AsrTextCorrectionPipeline.correctFinal(
+                        text = raw,
+                        engine = info?.engine ?: lastEngineType,
+                        language = info?.language ?: "zh"
+                    )
+                }
+            }
         } catch (e: InterruptedException) {
             // 录音线程被取消 interrupt 时可能正阻塞在此（同 start 的取消竞态），属正常路径
             Thread.currentThread().interrupt()
@@ -149,9 +170,19 @@ class OfflineAsrBackend(private val context: Context) : AsrBackend {
         // 语音会话结束：重置识别状态，但保持 :asr 服务绑定与模型常驻，
         // 由 AsrSupport 统一管理（关闭开关时才真正卸载）
         initialized = false
-        try {
-            runBlocking { client.stopAsr() }
-        } catch (_: Exception) {
+        if (lastEngineType == TINYASR_ENGINE) {
+            // TinyASR 低内存模式：stop 后不再重复 finalize；未开常驻时确保模型已释放。
+            if (!SettingsPreferences.isSttKeepEngineAlive(context)) {
+                try {
+                    runBlocking { client.releaseAsr() }
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            try {
+                runBlocking { client.stopAsr() }
+            } catch (_: Exception) {
+            }
         }
     }
 

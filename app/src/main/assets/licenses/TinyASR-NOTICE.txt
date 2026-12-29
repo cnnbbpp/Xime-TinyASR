@@ -1,0 +1,21 @@
+Xime TinyASR coexisting build — modification and license notice
+================================================================
+
+This APK is a non-official modified build of Xime Input Method (曦码).
+It is distributed under the GNU General Public License v3.0, and is not endorsed by the Xime upstream authors.
+
+Modifications (2026-12-29):
+- Package name changed to com.kingzcheung.xime.tinyasr for coexistence with the official app.
+- Added TinyASR as an additional local offline ASR engine (does not replace zipformer / X-ASR).
+- Added low-memory model lifecycle management and an optional final-text correction pipeline hook.
+
+Third-party components:
+- TinyASR: https://github.com/dkaraush/tinyasr
+  Pinned commit recorded in tinyasr-upstream.json (tinyasr-upstream.json -> tinyasr_commit).
+  License: GNU GPL v3.0 or later (see TinyASR-LICENSE.txt in this folder).
+  Model files (zh.tzf) are from TelegramMessenger/TinyASR on Hugging Face and are distributed under the same GPL-3.0-or-later license per TinyASR README.
+  TinyASR README attribution: model trained primarily on YODAS v3 (CC BY 3.0, per-source attribution in dataset card: https://huggingface.co/datasets/espnet/yodas3).
+- Silero VAD (silero_vad.onnx): https://github.com/snakers4/silero-vad — MIT License.
+
+Corresponding source code:
+The complete modified source code, build scripts, pinned model checksums and workflow for this build are published alongside the APK in the release repository (branch tinyasr and the release's Xime-TinyASR-source.tar.gz / GitHub source archives).

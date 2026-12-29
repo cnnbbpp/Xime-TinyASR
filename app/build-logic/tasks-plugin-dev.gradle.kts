@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 
 // 应用包名：与 app/build.gradle.kts 的 applicationId 保持一致
-val ximePackageName = "com.kingzcheung.xime"
+val ximePackageName = "com.kingzcheung.xime.tinyasr"
 
 fun executeCommand(command: String): String {
     return try {

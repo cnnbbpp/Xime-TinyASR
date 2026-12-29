@@ -1,0 +1,10 @@
+{
+  "upstream_repo": "ximeiorg/Xime",
+  "upstream_tag": "v3.8.0",
+  "tinyasr_repo": "dkaraush/tinyasr",
+  "tinyasr_commit": "39021c5372df3d311c9968583c60331e03ab097b",
+  "version_code_offset": 100000,
+  "min_version_code_floor": 20261229,
+  "application_id": "com.kingzcheung.xime.tinyasr",
+  "expected_cert_sha256": "41602c3bd76fe29e2b773e20e0af10bd3d599e5cd749c5f168497fdff5e9c854"
+}
