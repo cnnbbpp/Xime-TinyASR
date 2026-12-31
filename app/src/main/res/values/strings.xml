@@ -610,6 +610,11 @@
     <string name="s_jietu">截图</string>
     <string name="s_bujuyuxianshi">布局与显示</string>
     <string name="s_jianpanbuju">键盘布局</string>
+    <string name="s_jianpanbuju_moshi">键盘布局模式</string>
+    <string name="s_jianpanbuju_moshi_shuoming">自动随屏幕尺寸切换；也可强制使用手机或平板键盘</string>
+    <string name="s_zidong">自动</string>
+    <string name="s_shouji">手机</string>
+    <string name="s_pingban">平板</string>
     <string name="s_qwerty_letter_size">字母键字号</string>
     <string name="s_shitijianpanjiance">实体键盘检测</string>
     <string name="inline_autofill_suggestions_title">内联自动填充建议</string>
@@ -884,6 +889,11 @@
     <string name="s_chajianshichang">插件市场</string>
     <string name="s_bujuguanli">布局管理</string>
     <string name="s_bujuguanli_shuoming">管理当前布局与本地导入布局</string>
+    <string name="s_shanchubuju">删除布局</string>
+    <string name="s_queding_shanchubuju">确定删除「%1$s」的已下载布局包吗？</string>
+    <string name="s_shanchudangqianbuju_tishi">该布局正在使用中，删除后将同时恢复为默认布局。</string>
+    <string name="s_buju_yishanchu">已删除布局「%1$s」</string>
+    <string name="s_youqitabuju_zhengzaicaozuo">有其他布局正在操作，请稍候</string>
     <string name="s_dangqianbuju">当前布局</string>
     <string name="s_bendidaorubuju">本地导入布局</string>
     <string name="s_zidingyibuju">自定义布局</string>

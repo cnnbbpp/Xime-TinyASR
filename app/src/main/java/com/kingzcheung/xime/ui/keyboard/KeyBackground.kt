@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -107,7 +108,7 @@ internal fun parseNinePatchInfo(
     )
 }
 
-/** 已解码的键帽九宫格背景图；[fillMask] 为边框内部填充区，[shadowMask] 为键帽完整轮廓。 */
+/** 已解码的键帽九宫格背景图；[fillMask] 为边框内部填充区（整图不透明时退回完整轮廓），[shadowMask] 为键帽完整轮廓。 */
 internal data class KeyBackgroundImage(
     val bitmap: ImageBitmap,
     val ninePatch: NinePatchInfo,
@@ -194,11 +195,14 @@ private fun buildKeyMasks(bitmap: Bitmap, border: Int): Pair<ImageBitmap?, Image
     val fill = computeKeyFillMask(width, height, border) { x, y ->
         (pixels[y * width + x] ushr 24) and 0xFF
     }
-    if (fill.none { it }) return null to null
+    val hasFill = fill.any { it }
     val silhouette = BooleanArray(width * height) { index ->
         fill[index] || ((pixels[index] ushr 24) and 0xFF) >= 8
     }
-    return fill.toMaskBitmap(width, height) to silhouette.toMaskBitmap(width, height)
+    if (silhouette.none { it }) return null to null
+    // 不透明整图没有可填充的透明中心：改用完整轮廓作蒙版，按压遮罩才不会退化成直角矩形
+    val mask = if (hasFill) fill else silhouette
+    return mask.toMaskBitmap(width, height) to silhouette.toMaskBitmap(width, height)
 }
 
 /** 从键盘上下文加载的键帽背景图；未配置时 null，所有按键回退纯色键帽。 */
@@ -319,6 +323,26 @@ internal fun rememberSpecialKeyBackgroundImage(isDarkTheme: Boolean): KeyBackgro
     val keyConfig = remember(configVersion) { KeysConfigHelper.getKeyboardKeyConfig() }
     val src = resolveSpecialKeyBackgroundSource(isDarkTheme, keyConfig) ?: return null
     return remember(context, src, configVersion) { decodeKeyBackgroundImage(context, src) }
+}
+
+/** 按键级键帽背景图（`keys.<id>.background_image(_dark)`）；未配置返回 null。 */
+@Composable
+internal fun rememberKeyBackgroundImageOverride(src: String?): KeyBackgroundImage? {
+    if (src.isNullOrBlank()) return null
+    val context = LocalContext.current
+    val configVersion by KeysConfigHelper.configVersion.collectAsStateWithLifecycle()
+    return remember(context, src, configVersion) { decodeKeyBackgroundImage(context, src) }
+}
+
+/** 用按键级键帽图覆盖当前 LocalKeyBackgroundImage；未配置时保持原图。 */
+@Composable
+internal fun KeyBackgroundOverride(src: String?, content: @Composable () -> Unit) {
+    val override = rememberKeyBackgroundImageOverride(src)
+    if (override == null) {
+        content()
+    } else {
+        CompositionLocalProvider(LocalKeyBackgroundImage provides override) { content() }
+    }
 }
 
 /**

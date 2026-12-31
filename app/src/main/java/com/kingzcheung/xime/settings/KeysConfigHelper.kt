@@ -13,7 +13,6 @@ import com.charleskorn.kaml.YamlNode
 import com.charleskorn.kaml.YamlScalar
 import com.kingzcheung.xime.BuildConfig
 import com.kingzcheung.xime.keyboard.GestureAction
-import com.kingzcheung.xime.ui.TABLET_SMALLEST_WIDTH_DP
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -281,6 +280,9 @@ internal fun parseKeyBinding(
     var textColorDark: KeyColor? = null
     var sound: String? = null
     var icon: String? = null
+    var buttonLayout: ButtonLayout? = null
+    var backgroundImage: String? = null
+    var backgroundImageDark: String? = null
     for ((kNode, vNode) in map.entries) {
         val name = (kNode as? com.charleskorn.kaml.YamlScalar)?.content ?: continue
         val scalar = (vNode as? com.charleskorn.kaml.YamlScalar)?.content
@@ -301,10 +303,15 @@ internal fun parseKeyBinding(
             "text_color_dark" -> textColorDark = scalar?.let(::parseKeyColor)
             "sound" -> sound = scalar?.trim()?.takeIf { it.isNotEmpty() }
             "icon" -> icon = scalar?.trim()?.takeIf { it.isNotEmpty() }
+            // 按键级布局覆盖：优先于键盘段级 button_layout
+            "button_layout" -> buttonLayout = scalar?.let(ButtonLayout::fromValueOrNull)
+            "background_image" -> backgroundImage = scalar?.trim()?.takeIf { it.isNotEmpty() }
+            "background_image_dark" -> backgroundImageDark = scalar?.trim()?.takeIf { it.isNotEmpty() }
         }
     }
     return KeyBinding(tap, doubleTap, longPress, swipeUp, swipeDown, swipeLeft, swipeRight, width,
-        cornerRadius, background, backgroundDark, textColor, textColorDark, sound, icon)
+        cornerRadius, background, backgroundDark, textColor, textColorDark, sound, icon, buttonLayout,
+        backgroundImage, backgroundImageDark)
 }
 
 /**
@@ -539,6 +546,9 @@ data class ColorSchemeEntry(
     /** 主色；null 表示未配置（可用 0x000000 显式指定纯黑，勿改用哨兵值判定）。 */
     @SerialName("primary_color")
     val primaryColor: Long? = null,
+    /** 暗色模式主色/强调色；null 时回退 primary_color 提亮 45%。 */
+    @SerialName("primary_color_dark")
+    val primaryColorDark: Long? = null,
     @SerialName("keyboard_bg_color")
     val keyboardBgColor: Long? = null,
     @SerialName("key_bg_color")
@@ -917,7 +927,8 @@ object KeysConfigHelper {
         // resources 可能取不到（单测 mock Context / 极端环境），此时按手机档处理而不是抛异常：
         // 该函数在 loadXimeConfig 内被调用，抛异常会让整份配置静默不生效（外层 catch 兜底）。
         val smallestWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 0
-        return smallestWidthDp >= TABLET_SMALLEST_WIDTH_DP
+        val mode = SettingsPreferences.getKeyboardLayoutMode(context)
+        return resolveIsTabletLayout(smallestWidthDp, mode)
     }
 
     /** 平板设备档变体段/覆盖名的后缀（`qwerty_tablet`、`number_tablet`、`key.number_tablet` 同此约定）。 */
@@ -1015,6 +1026,10 @@ object KeysConfigHelper {
     private var _buttonLayoutBySection: Map<String, ButtonLayout> = emptyMap()
     fun getButtonLayout(isAsciiMode: Boolean): ButtonLayout =
         resolveButtonLayout(isAsciiMode, _activeMergedSection, _buttonLayoutBySection, _buttonLayoutZh, _buttonLayoutEn)
+
+    /** 单个按键的 `button_layout` 覆盖；null 表示未配置，渲染层沿用段级布局。 */
+    fun getKeyButtonLayout(section: String, key: String, isAsciiMode: Boolean = false): ButtonLayout? =
+        getGestureFor(section, key, isAsciiMode)?.buttonLayout
 
     // 键盘行布局默认值：3 字母行（第三行两端功能键与控制行分离，与 xime.yaml 同行结构），
     // 控制行由 normalizeQwertyRows 补齐。第三行必须带 shift/delete：
@@ -1235,6 +1250,21 @@ object KeysConfigHelper {
     // 主线程 ~1.8s，而输入法服务重建时配置通常未变。内置 xime.yaml 随 APK 更新（进程重启）
     // 天然失效；外部改动 custom 文件经 mtime 感知穿透；解析失败不缓存下次重试。
     private var _loadedCustomStamp: Pair<Long, Long>? = null
+    // 上次解析配置时使用的设备档（手机 false / 平板 true）；折叠屏展开/折叠或布局模式改变时需重载
+    @Volatile
+    private var _loadedTabletMode: Boolean? = null
+
+    /** 当前已加载配置对应的设备档；null 表示尚未加载成功。 */
+    internal fun loadedTabletMode(): Boolean? = _loadedTabletMode
+
+    /**
+     * 设备档（手机 ↔ 平板）是否与当前已加载配置不一致。
+     * 用于 onConfigurationChanged 时快速判断，避免旋转 / 深色模式等无关变化也触发后台重载。
+     */
+    internal fun needsDeviceModeReload(context: Context): Boolean {
+        val loaded = _loadedTabletMode ?: return false
+        return loaded != isTabletDevice(context)
+    }
 
     // 顶层 <section>.schemas 绑定及缓存戳（correction / fuzzy_pinyin，独立于全量解析——
     // 这些查询在按键热路径与设置页调用，只解析顶层一个列表，开销远小于 loadXimeConfig）。
@@ -1296,11 +1326,17 @@ object KeysConfigHelper {
         } else {
             0L to 0L
         }
-        if (_loadedCustomStamp == customStamp) return true
+        val tabletMode = isTabletDevice(context)
+        if (_loadedCustomStamp == customStamp && _loadedTabletMode == tabletMode) return true
+        val stampChanged = _loadedCustomStamp != customStamp
         _loadedCustomStamp = customStamp
-        // 新一轮装载：丢掉上一轮的文本/解析树，确保读到的是当前资产与当前 custom 配置
-        assetTextCache.clear()
-        yamlNodeCache.clear()
+        _loadedTabletMode = tabletMode
+        // 仅 YAML 文件本身变化时才清文本/解析树缓存；折叠屏切换设备档时复用已解析节点，
+        // 只重新按手机/平板段做合并，明显缩短重载耗时。
+        if (stampChanged) {
+            assetTextCache.clear()
+            yamlNodeCache.clear()
+        }
         try {
             // 键盘手势（从原始 YAML 手动解析）
             val parsed = parseKeyboardFromAssets(context)
@@ -1415,6 +1451,7 @@ object KeysConfigHelper {
             return true
         } catch (e: Exception) {
             _loadedCustomStamp = null
+            _loadedTabletMode = null
             Log.w(TAG, "Failed to load xime config", e)
             return false
         }
@@ -2631,6 +2668,7 @@ object KeysConfigHelper {
             result[id] = base.copy(
                 name = customEntry.name.ifEmpty { base.name },
                 primaryColor = customEntry.primaryColor ?: base.primaryColor,
+                primaryColorDark = customEntry.primaryColorDark ?: base.primaryColorDark,
                 keyboardBgColor = customEntry.keyboardBgColor ?: base.keyboardBgColor,
                 keyBgColor = customEntry.keyBgColor ?: base.keyBgColor,
                 keyBgColorDark = customEntry.keyBgColorDark ?: base.keyBgColorDark,
